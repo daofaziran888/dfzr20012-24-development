@@ -20,6 +20,10 @@ from app.services.dispute import DisputeService
 from app.services.statistics import StatisticsService
 from app.services.external_opinion import ExternalOpinionService
 from app.services.knowledge import KnowledgeService
+from app.services.template_verification import (
+    TemplateVerificationService,
+    VerificationBatchService,
+)
 
 SERVICES: dict[str, BaseModuleService] = {
     "contract": ContractService(),
@@ -28,6 +32,8 @@ SERVICES: dict[str, BaseModuleService] = {
     "replacement": ReplacementService(),
     "rule_set": RuleSetService(),
     "template": TemplateService(),
+    "template_verification": TemplateVerificationService(),
+    "verification_batch": VerificationBatchService(),
     "compare": CompareService(),
     "approval": ApprovalService(),
     "stamp": StampService(),

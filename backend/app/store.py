@@ -26,6 +26,21 @@ class Store:
                     for name, rows in SEED_ROWS.items()
                 ],
             )
+            # 对已有数据库按记录 id 幂等补齐新增种子（如模板核验场景模板），
+            # 不覆盖任何运行期产生或修改过的记录。
+            for name, seed_rows in SEED_ROWS.items():
+                row = db.execute(
+                    "SELECT records FROM modules WHERE name=?", (name,)
+                ).fetchone()
+                existing = json.loads(row[0]) if row else []
+                known_ids = {item.get("id") for item in existing}
+                added = [item for item in seed_rows if item.get("id") not in known_ids]
+                if added:
+                    existing.extend(added)
+                    db.execute(
+                        "UPDATE modules SET records=? WHERE name=?",
+                        (json.dumps(existing, ensure_ascii=False), name),
+                    )
 
     def connect(self):
         return sqlite3.connect(self.path, timeout=10)

@@ -9,6 +9,15 @@
         <button class="btn primary" data-testid="open-create" type="button" @click="openCreate">
           登记{{ meta.entity }}
         </button>
+        <button
+          v-if="meta.key === 'contract'"
+          class="btn"
+          data-testid="open-cred-draft"
+          type="button"
+          @click="openCredDraft"
+        >
+          凭核验凭据建草稿
+        </button>
         <button class="btn" data-testid="export" type="button" @click="exportRows">
           导出{{ meta.name }}清单
         </button>
@@ -86,17 +95,56 @@
       </form>
     </div>
 
+    <div v-if="showCredDraft" class="modal-backdrop" data-testid="cred-draft-modal">
+      <form class="modal" @submit.prevent="submitCredDraft">
+        <h3>凭模板核验凭据创建合同草稿</h3>
+        <p class="modal-hint">
+          仅可选择「核验通过」的凭据；系统校验凭据绑定的模板与引用附件版本，
+          高风险担保冲突、引用缺失、版本漂移或无关凭据顶替都会被拦截。
+          草稿执行「登记合同」实际办理时会再次核对核验范围与担保条件。
+        </p>
+        <label class="create-field">
+          <span>核验凭据（按模板范围绑定，不可跨模板替代）</span>
+          <select v-model="credForm.credential_id" data-testid="contract-cred-select" required>
+            <option value="" disabled>请选择核验通过的凭据</option>
+            <option v-for="cred in credOptions" :key="String(cred.id)" :value="String(cred.id)">
+              {{ cred['凭据编号'] }}｜{{ cred['模板名称'] }}@{{ cred['核验版本'] }}
+            </option>
+          </select>
+        </label>
+        <label v-for="field in credTextFields" :key="field" class="create-field">
+          <span>{{ field }}</span>
+          <input
+            v-model="credForm[field]"
+            :data-testid="`cred-create-${field}`"
+            :required="field !== '合同金额'"
+            :type="field === '合同金额' ? 'number' : 'text'"
+            step="0.01"
+          />
+        </label>
+        <p v-if="credError" class="error-text" data-testid="cred-draft-error">{{ credError }}</p>
+        <div class="page-actions">
+          <button class="btn" type="button" @click="showCredDraft = false">取消</button>
+          <button class="btn primary" data-testid="submit-cred-draft" type="submit" :disabled="credSubmitting">
+            {{ credSubmitting ? '提交中…' : '生成合同草稿' }}
+          </button>
+        </div>
+      </form>
+    </div>
+
     <footer class="page-foot">
       <span>共 {{ total }} 条{{ meta.name }}记录</span>
-      <span v-if="errorMessage" class="error-text">{{ errorMessage }}</span>
+      <span v-if="successMessage" class="success-text" data-testid="action-success">{{ successMessage }}</span>
+      <span v-else-if="errorMessage" class="error-text">{{ errorMessage }}</span>
     </footer>
   </section>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 
 import {
+  createContractDraftFromCredential,
   createEntry,
   downloadEntries,
   listEntries,
@@ -110,11 +158,25 @@ const meta = moduleMeta(props.moduleKey)
 const rows = ref<EntryRow[]>([])
 const total = ref(0)
 const errorMessage = ref('')
+const successMessage = ref('')
 const filters = ref<Record<string, string>>({})
 const filterFields = meta.fields.slice(0, 3)
 const showCreate = ref(false)
 const creating = ref(false)
 const createValues = ref<Record<string, string>>({})
+
+// 合同登记：凭模板核验凭据创建草稿
+const showCredDraft = ref(false)
+const credSubmitting = ref(false)
+const credError = ref('')
+const credOptions = ref<EntryRow[]>([])
+const credTextFields = ['合同名称', '签约主体', '合同金额'] as const
+const credForm = reactive<Record<string, string>>({
+  credential_id: '',
+  合同名称: '',
+  签约主体: '',
+  合同金额: '',
+})
 const stats = computed(() => [
   { label: meta.metrics[0], value: total.value },
   { label: meta.metrics[1], value: rows.value.filter((row) => row.status === meta.statuses[1]).length },
@@ -153,10 +215,12 @@ function openCreate() {
 async function submitCreate() {
   creating.value = true
   errorMessage.value = ''
+  successMessage.value = ''
   try {
     const result = await createEntry(meta.key, createValues.value)
     if (!result.ok) throw new Error(result.message)
     showCreate.value = false
+    successMessage.value = result.message
     await reload()
   } catch (error) {
     errorMessage.value = error instanceof Error ? error.message : '登记失败'
@@ -165,11 +229,63 @@ async function submitCreate() {
   }
 }
 
+async function openCredDraft() {
+  credError.value = ''
+  successMessage.value = ''
+  credForm.credential_id = ''
+  credForm['合同名称'] = ''
+  credForm['签约主体'] = ''
+  credForm['合同金额'] = ''
+  showCredDraft.value = true
+  try {
+    const payload = await listEntries('template_verification')
+    credOptions.value = payload.items.filter((row) => row.status === '核验通过')
+  } catch (error) {
+    credError.value = error instanceof Error ? error.message : '核验凭据读取失败'
+  }
+}
+
+async function submitCredDraft() {
+  credError.value = ''
+  const credentialId = Number(credForm.credential_id)
+  if (!credentialId) {
+    credError.value = '请选择核验通过的凭据'
+    return
+  }
+  if (!credForm['合同名称'].trim() || !credForm['签约主体'].trim()) {
+    credError.value = '请填写合同名称与签约主体'
+    return
+  }
+  credSubmitting.value = true
+  try {
+    const credential = credOptions.value.find((row) => Number(row.id) === credentialId) as
+      | (EntryRow & { scope?: { template_id?: number } })
+      | undefined
+    const result = await createContractDraftFromCredential({
+      credential_id: credentialId,
+      contract_name: credForm['合同名称'].trim(),
+      party: credForm['签约主体'].trim(),
+      amount: Number(credForm['合同金额'] || 0),
+      template_id: credential?.scope?.template_id ? Number(credential.scope.template_id) : undefined,
+    })
+    if (!result.ok) throw new Error(result.message)
+    showCredDraft.value = false
+    successMessage.value = result.message
+    await reload()
+  } catch (error) {
+    credError.value = error instanceof Error ? error.message : '合同草稿创建失败'
+  } finally {
+    credSubmitting.value = false
+  }
+}
+
 async function runAction(action: string, row: EntryRow) {
   errorMessage.value = ''
+  successMessage.value = ''
   try {
     const result = await applyAction(meta.key, Number(row.id), action)
     if (!result.ok) throw new Error(result.message)
+    successMessage.value = result.message
     await reload()
   } catch (error) {
     errorMessage.value = error instanceof Error ? error.message : '操作失败'
@@ -192,3 +308,25 @@ async function reload() {
 
 onMounted(reload)
 </script>
+
+<style scoped>
+.success-text {
+  color: #16794c;
+  font-weight: 600;
+}
+.modal-hint {
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.7;
+  margin: 0 0 12px;
+}
+.create-field select {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid #9eafa4;
+  border-radius: 6px;
+  padding: 8px;
+  font: inherit;
+  background: #fff;
+}
+</style>
